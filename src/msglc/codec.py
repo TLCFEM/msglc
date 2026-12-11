@@ -100,7 +100,7 @@ class MsgpackCodecBase(LazyCodec, ABC):
     protocol = "msgpack"
 
     def stream_decode(self, data):
-        yield from msgpack.Unpacker(BytesIO(data))
+        return iter(msgpack.Unpacker(BytesIO(data)))
 
     def write_array_header(self, n):
         if n <= 0x0F:

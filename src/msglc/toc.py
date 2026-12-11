@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+from array import array
 from collections import deque
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, cast
@@ -36,35 +37,39 @@ except ImportError:
     ndarray = list  # type: ignore
 
 
-def _group_into_batches(
-    starts: list[int], ends: list[int], threshold: int
+def _group_starts(
+    starts: array, final_end: int, threshold: int
 ) -> list[tuple[int, int, int]]:
     groups: list[tuple[int, int, int]] = []
 
+    count: int = len(starts)
+    if count == 0:
+        return groups
+
     group_size: int = 0
     group_start: int = starts[0]
-    group_end: int = ends[0]
 
-    for i in range(len(starts)):
+    for i in range(count):
         group_size += 1
-        group_end = ends[i]
+        group_end: int = starts[i + 1] if i + 1 < count else final_end
         if group_end >= group_start + threshold:
             groups.append((group_size, group_start, group_end))
             group_start = group_end
             group_size = 0
 
     if group_size:
-        groups.append((group_size, group_start, group_end))
+        groups.append((group_size, group_start, final_end))
 
     return groups
 
 
+def _drain(obj):
+    while obj:
+        yield obj.popleft()
+
+
 def _flexible_yield(obj):
-    if isinstance(obj, deque):
-        while obj:
-            yield obj.popleft()
-    else:
-        yield from obj
+    return _drain(obj) if isinstance(obj, deque) else iter(obj)
 
 
 class TOC:
@@ -87,33 +92,49 @@ class TOC:
 
         self._transform: Callable = transform or plain_forward
 
-    # noinspection SpellCheckingInspection
-    def _writeb(self, data: bytes):
-        self._buffer.write(data)
-        self._pos += len(data)
-
-    def _pack(self, obj) -> tuple:
-        def _generate(_start: int) -> tuple:
-            return None, [_start, self._pos], self._pos <= _start + config.trivial_size
-
         from .reader import LazyDict, LazyList, LazyReader
 
-        if isinstance(obj, LazyReader):
+        self._lazy_dict = LazyDict
+        self._lazy_list = LazyList
+        self._lazy_reader = LazyReader
+
+        self._trivial_size: int = config.trivial_size
+        self._small_obj_threshold: int = config.small_obj_optimization_threshold
+        self._numpy_encoder: bool = config.numpy_encoder
+        self._numpy_fast_int_pack: bool = config.numpy_fast_int_pack
+
+    def _pack(self, obj) -> tuple:
+        if isinstance(obj, self._lazy_reader):
             obj = obj.unwrap()
 
+        t = type(obj)
+
+        if t is int or t is float or t is str or t is bool or t is bytes or obj is None:
+            start_pos = self._pos
+            data = self._packer.encode(obj)
+            self._buffer.write(data)
+            self._pos += len(data)
+            return (
+                None,
+                [start_pos, self._pos],
+                self._pos <= start_pos + self._trivial_size,
+            )
+
         if not isinstance(
-            obj, (LazyDict, LazyList, Mapping, list, set, tuple, ndarray)
+            obj,
+            (self._lazy_dict, self._lazy_list, Mapping, list, set, tuple, ndarray),
         ):
             start_pos = self._pos
-            self._writeb(self._packer.encode(obj))
-            return _generate(start_pos)
+            data = self._packer.encode(obj)
+            self._buffer.write(data)
+            self._pos += len(data)
+            return (
+                None,
+                [start_pos, self._pos],
+                self._pos <= start_pos + self._trivial_size,
+            )
 
-        current_level_is_numpy_array: bool = False
-
-        def _resume_flag(output):
-            if current_level_is_numpy_array:
-                self._in_numpy_array = False
-            return output
+        numpy_level: bool = False
 
         if isinstance(obj, tuple):
             obj = list(obj)
@@ -122,14 +143,23 @@ class TOC:
         elif ndarray is not list and isinstance(obj, ndarray):
             obj = cast(ndarray, obj)
 
-            if config.numpy_encoder:
+            if self._numpy_encoder:
                 start_pos = self._pos
-                self._writeb(self._packer.encode(obj.dumps()))
-                return _generate(start_pos)
+                data = self._packer.encode(obj.dumps())
+                self._buffer.write(data)
+                self._pos += len(data)
+                return (
+                    None,
+                    [start_pos, self._pos],
+                    self._pos <= start_pos + self._trivial_size,
+                )
+
+            if obj.ndim == 0:
+                return self._pack(obj.tolist())
 
             obj = obj.tolist()
 
-            current_level_is_numpy_array = True
+            numpy_level = True
             self._in_numpy_array = True
 
         start_pos = self._pos
@@ -137,33 +167,39 @@ class TOC:
         obj_len: int
         obj_toc: dict | list
         all_small_obj: bool
-        if isinstance(obj, (LazyDict, Mapping)):
-            if type(obj) in (LazyDict, dict):
+        if isinstance(obj, (self._lazy_dict, Mapping)):
+            if type(obj) in (self._lazy_dict, dict):
                 obj_len = len(obj)
-                gen_obj = _flexible_yield(self._transform(obj.items()))
+                gen_obj = self._transform(obj.items())
             else:
                 obj_len = len(deque_obj := deque(self._transform(obj.items())))
-                gen_obj = _flexible_yield(deque_obj)
+                gen_obj = deque_obj
 
-            self._writeb(self._packer.write_map_header(obj_len))
+            data = self._packer.write_map_header(obj_len)
+            self._buffer.write(data)
+            self._pos += len(data)
             obj_toc = {}
-            for k, v in gen_obj:
-                self._writeb(self._packer.encode(k))
+            for k, v in _flexible_yield(gen_obj):
+                data = self._packer.encode(k)
+                self._buffer.write(data)
+                self._pos += len(data)
                 obj_toc[k] = self._pack(v)
             all_small_obj = all(v[2] for v in cast(dict, obj_toc).values())
-        elif isinstance(obj, (LazyList, list)):
-            if type(obj) not in (LazyList, list):
+        elif isinstance(obj, (self._lazy_list, list)):
+            if type(obj) not in (self._lazy_list, list):
                 obj = deque(obj)
 
             obj_len = len(obj)
-            self._writeb(self._packer.write_array_header(obj_len))
+            data = self._packer.write_array_header(obj_len)
+            self._buffer.write(data)
+            self._pos += len(data)
 
             if (
                 self._in_numpy_array
                 and obj_len > 0
                 and (
                     isinstance(obj[0], float)
-                    or (config.numpy_fast_int_pack and isinstance(obj[0], int))
+                    or (self._numpy_fast_int_pack and isinstance(obj[0], int))
                 )
             ):
                 list_start: int = self._pos
@@ -176,10 +212,17 @@ class TOC:
                         first_item_size = len(encoded)
                     elif len(encoded) != first_item_size:
                         uniform_item_size = False
-                    self._writeb(encoded)
+                    self._buffer.write(encoded)
+                    self._pos += len(encoded)
 
-                if self._pos < start_pos + config.small_obj_optimization_threshold:
-                    return _resume_flag(_generate(start_pos))
+                if self._pos < start_pos + self._small_obj_threshold:
+                    if numpy_level:
+                        self._in_numpy_array = False
+                    return (
+                        None,
+                        [start_pos, self._pos],
+                        self._pos <= start_pos + self._trivial_size,
+                    )
 
                 total_items: int = obj_len
                 item_size: int = first_item_size or 0
@@ -188,9 +231,27 @@ class TOC:
                     and item_size > 0
                     and item_size * total_items == self._pos - list_start
                 ):
+                    if item_size > self._trivial_size:
+                        numpy_items: list = [
+                            (
+                                None,
+                                [
+                                    list_start + index * item_size,
+                                    list_start + (index + 1) * item_size,
+                                ],
+                                False,
+                            )
+                            for index in range(total_items)
+                        ]
+                        if numpy_level:
+                            self._in_numpy_array = False
+                        return numpy_items, [start_pos, self._pos], False
+
                     group_size: int = min(
                         total_items,
-                        config.small_obj_optimization_threshold // item_size + 1,
+                        max(
+                            1, (self._small_obj_threshold + item_size - 1) // item_size
+                        ),
                     )
                     numpy_groups: list = []
                     current_pos: int = list_start
@@ -208,40 +269,80 @@ class TOC:
 
                     assert current_pos == self._pos
 
-                    return _resume_flag((None, numpy_groups, False))
+                    if numpy_level:
+                        self._in_numpy_array = False
+                    return (
+                        (None, numpy_groups, False)
+                        if len(numpy_groups) > 1
+                        else (
+                            None,
+                            [start_pos, self._pos],
+                            self._pos <= start_pos + self._trivial_size,
+                        )
+                    )
 
                 # size mismatch, discard encoded data and fall back to plain encoder
                 self._buffer.seek(self._initial_pos + list_start)
                 self._pos = list_start
 
-            obj_toc = [self._pack(v) for v in _flexible_yield(self._transform(obj))]
-            all_small_obj = all(v[2] for v in obj_toc)
+            starts: array = array("Q")
+            non_trivial: dict[int, tuple] = {}
+            for index, v in enumerate(_flexible_yield(self._transform(obj))):
+                starts.append(self._pos)
+                node = self._pack(v)
+                if not node[2]:
+                    non_trivial[index] = node
+
+            if self._pos < start_pos + self._small_obj_threshold:
+                if numpy_level:
+                    self._in_numpy_array = False
+                return (
+                    None,
+                    [start_pos, self._pos],
+                    self._pos <= start_pos + self._trivial_size,
+                )
+
+            if non_trivial:
+                count: int = len(starts)
+                obj_toc = [
+                    non_trivial[i]
+                    if i in non_trivial
+                    else (
+                        None,
+                        [starts[i], starts[i + 1] if i + 1 < count else self._pos],
+                        True,
+                    )
+                    for i in range(count)
+                ]
+                if numpy_level:
+                    self._in_numpy_array = False
+                return obj_toc, [start_pos, self._pos], False
+
+            groups = _group_starts(starts, self._pos, self._small_obj_threshold)
+
+            if numpy_level:
+                self._in_numpy_array = False
+            return (
+                (None, groups, False)
+                if len(groups) > 1
+                else (
+                    None,
+                    [start_pos, self._pos],
+                    self._pos <= start_pos + self._trivial_size,
+                )
+            )
         else:
             # noinspection PyStringConversionWithoutDunderMethod
             raise ValueError(f"Expecting dict or list, got {obj.__class__}.")
 
-        if self._pos < start_pos + config.small_obj_optimization_threshold:
-            return _resume_flag(_generate(start_pos))
+        if self._pos < start_pos + self._small_obj_threshold or all_small_obj:
+            return (
+                None,
+                [start_pos, self._pos],
+                self._pos <= start_pos + self._trivial_size,
+            )
 
-        if not all_small_obj:
-            return _resume_flag((obj_toc, [start_pos, self._pos], False))
-
-        if isinstance(obj, Mapping) or obj_len == 0:
-            # we do not consider further optimization for dicts with all trivial children
-            # since storing the structure is more expensive than storing the data
-            # and since the TOC is read once, there is no motivation to chunk the actual data
-            # we thus treat it as a leaf node
-            return _resume_flag(_generate(start_pos))
-
-        groups = _group_into_batches(
-            [v[1][0] for v in obj_toc],
-            [v[1][1] for v in obj_toc],
-            config.small_obj_optimization_threshold,
-        )
-
-        return _resume_flag(
-            (None, groups, False) if len(groups) > 1 else _generate(start_pos)
-        )
+        return obj_toc, [start_pos, self._pos], False
 
     def pack(self, obj) -> dict:
         def _serialize(tree):

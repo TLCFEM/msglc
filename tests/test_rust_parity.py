@@ -73,6 +73,81 @@ def test_block_threshold_boundary_parity(tmp_path, monkeypatch, packer, threshol
 
 
 @pytest.mark.parametrize("packer", [MsgspecCodec(), CBORCodec], ids=["msgspec", "cbor"])
+@pytest.mark.parametrize(
+    ("threshold", "trivial_size", "make_data"),
+    [
+        pytest.param(
+            8,
+            8,
+            lambda numpy: [numpy.arange(100)] * 4,
+            id="nested-uniform-divisible",
+        ),
+        pytest.param(
+            8,
+            8,
+            lambda numpy: numpy.array(
+                [[0, 1000, 100000] * 10] * 5, dtype=numpy.float64
+            ),
+            id="items-larger-than-trivial",
+        ),
+        pytest.param(
+            8,
+            8,
+            lambda numpy: numpy.array([[1, 2, 3], [1000, 2000, 3000]]),
+            id="single-block-collapse",
+        ),
+        pytest.param(
+            64,
+            20,
+            lambda numpy: [numpy.arange(100)] * 4,
+            id="nested-uniform",
+        ),
+    ],
+)
+def test_numpy_array_parity(
+    tmp_path, monkeypatch, packer, threshold, trivial_size, make_data
+):
+    """The numpy fast path must produce the same TOC as the generic Rust path."""
+    numpy = pytest.importorskip("numpy")
+    monkeypatch.setattr(config, "small_obj_optimization_threshold", threshold)
+    monkeypatch.setattr(config, "trivial_size", trivial_size)
+    monkeypatch.setattr(config, "numpy_encoder", False)
+    monkeypatch.setattr(config, "numpy_fast_int_pack", True)
+
+    _assert_identical_bytes(tmp_path, make_data(numpy), packer)
+
+
+def _zero_dimensional_object(numpy, value):
+    array = numpy.empty((), dtype=object)
+    array[()] = value
+    return array
+
+
+@pytest.mark.parametrize("packer", [MsgspecCodec(), CBORCodec], ids=["msgspec", "cbor"])
+@pytest.mark.parametrize(
+    "make_data",
+    [
+        pytest.param(lambda numpy: numpy.array(5), id="int"),
+        pytest.param(lambda numpy: numpy.array(1.5), id="float"),
+        pytest.param(lambda numpy: numpy.array(True), id="bool"),
+        pytest.param(
+            lambda numpy: _zero_dimensional_object(numpy, {"a": 1}),
+            id="object-map",
+        ),
+        pytest.param(
+            lambda numpy: _zero_dimensional_object(numpy, [1, 2, 3]),
+            id="object-list",
+        ),
+    ],
+)
+def test_zero_dimensional_numpy_array_parity(tmp_path, monkeypatch, packer, make_data):
+    numpy = pytest.importorskip("numpy")
+    monkeypatch.setattr(config, "numpy_encoder", False)
+
+    _assert_identical_bytes(tmp_path, make_data(numpy), packer)
+
+
+@pytest.mark.parametrize("packer", [MsgspecCodec(), CBORCodec], ids=["msgspec", "cbor"])
 def test_small_object_parity_across_thresholds(tmp_path, monkeypatch, packer):
     """Objects just around the thresholds must be encoded identically."""
     monkeypatch.setattr(config, "small_obj_optimization_threshold", 64)
