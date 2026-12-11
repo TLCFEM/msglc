@@ -14,7 +14,7 @@
 //  along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 use crate::utility::{
-    HEADER_FIELD_LEN, HEADER_TOTAL_LEN, LazyContainer, LazyTOC, build_array_tree, build_tree,
+    HEADER_FIELD_LEN, HEADER_TOTAL_LEN, LazyContainer, LazyTOC, build_array_tree, build_map_tree,
     map_to_deque, to_py, unsupported_type,
 };
 use minicbor::Encoder;
@@ -264,11 +264,11 @@ impl<'py> LazyWriter<'py> {
             items.push((k.unbind(), node));
         }
 
-        Ok(build_tree(
+        Ok(build_map_tree(
             start_pos,
             self.offset()?,
             all_trivial,
-            LazyContainer::Map(items),
+            items,
             self.small_obj_threshold,
         ))
     }
@@ -321,11 +321,11 @@ impl<'py> LazyWriter<'py> {
             items.push((k.unbind(), node));
         }
 
-        Ok(build_tree(
+        Ok(build_map_tree(
             start_pos,
             self.offset()?,
             all_trivial,
-            LazyContainer::Map(items),
+            items,
             self.small_obj_threshold,
         ))
     }

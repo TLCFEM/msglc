@@ -59,11 +59,11 @@ impl LazyTOC {
     }
 }
 
-pub fn build_tree(
+pub fn build_map_tree(
     start_pos: u64,
     end_pos: u64,
     all_trivial: bool,
-    children: LazyContainer,
+    items: Vec<(Py<PyAny>, LazyTOC)>,
     small_obj_threshold: u64,
 ) -> LazyTOC {
     if end_pos < small_obj_threshold + start_pos {
@@ -75,34 +75,8 @@ pub fn build_tree(
     if !all_trivial {
         return LazyTOC::Normal {
             pos: [start_pos, end_pos],
-            container: children,
+            container: LazyContainer::Map(items),
         };
-    }
-
-    if let LazyContainer::Array(ref items) = children {
-        let mut blocks = Vec::new();
-        let mut count = 0u64;
-        let mut size = 0u64;
-        let mut block_start = 0u64;
-
-        for (index, item) in items.iter().enumerate() {
-            if let LazyTOC::Leaf { pos } = item {
-                if count == 0 {
-                    block_start = pos[0];
-                }
-                count += 1;
-                size += pos[1] - pos[0];
-                if size >= small_obj_threshold || index + 1 == items.len() {
-                    blocks.push((count, block_start, pos[1]));
-                    count = 0;
-                    size = 0;
-                }
-            }
-        }
-
-        if blocks.len() > 1 {
-            return LazyTOC::Blocked { blocks };
-        }
     }
 
     LazyTOC::Leaf {
