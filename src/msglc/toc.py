@@ -307,16 +307,12 @@ class TOC:
             raise ValueError(f"Expecting dict or list, got {obj.__class__}.")
 
         if self._pos < start_pos + self._small_obj_threshold or all_small_obj:
-            if numpy_level:
-                self._in_numpy_array = False
             return (
                 None,
                 [start_pos, self._pos],
                 self._pos <= start_pos + self._trivial_size,
             )
 
-        if numpy_level:
-            self._in_numpy_array = False
         return obj_toc, [start_pos, self._pos], False
 
     def pack(self, obj) -> dict:
