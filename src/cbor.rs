@@ -14,8 +14,8 @@
 //  along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 use crate::utility::{
-    HEADER_FIELD_LEN, HEADER_TOTAL_LEN, LazyContainer, LazyTOC, build_tree, map_to_deque, to_py,
-    unsupported_type,
+    HEADER_FIELD_LEN, HEADER_TOTAL_LEN, LazyContainer, LazyTOC, build_array_tree, build_tree,
+    map_to_deque, to_py, unsupported_type,
 };
 use minicbor::Encoder;
 use minicbor::data::Int;
@@ -279,24 +279,24 @@ impl<'py> LazyWriter<'py> {
         len: usize,
     ) -> PyResult<LazyTOC> {
         let start_pos = self.offset()?;
-        let mut all_trivial = true;
-        let mut items = Vec::with_capacity(len);
+        let mut starts: Vec<u64> = Vec::with_capacity(len);
+        let mut non_trivial: Vec<(usize, LazyTOC)> = Vec::new();
 
         self.encoder.array(len as u64).map_err(to_py)?;
 
-        for item in iter {
+        for (index, item) in iter.enumerate() {
+            starts.push(self.offset()?);
             let node = self.pack(&item)?;
-            if all_trivial && !node.is_trivial(self.trivial_size) {
-                all_trivial = false;
+            if !node.is_trivial(self.trivial_size) {
+                non_trivial.push((index, node));
             }
-            items.push(node);
         }
 
-        Ok(build_tree(
+        Ok(build_array_tree(
             start_pos,
             self.offset()?,
-            all_trivial,
-            LazyContainer::Array(items),
+            &starts,
+            non_trivial,
             self.small_obj_threshold,
         ))
     }
@@ -333,24 +333,25 @@ impl<'py> LazyWriter<'py> {
     fn pack_array_deque(&mut self, mut deque: VecDeque<Bound<'py, PyAny>>) -> PyResult<LazyTOC> {
         let len = deque.len();
         let start_pos = self.offset()?;
-        let mut all_trivial = true;
-        let mut items = Vec::with_capacity(len);
+        let mut starts: Vec<u64> = Vec::with_capacity(len);
+        let mut non_trivial: Vec<(usize, LazyTOC)> = Vec::new();
 
         self.encoder.array(len as u64).map_err(to_py)?;
 
-        while let Some(item) = deque.pop_front() {
+        for index in 0..len {
+            let item = deque.pop_front().unwrap();
+            starts.push(self.offset()?);
             let node = self.pack(&item)?;
-            if all_trivial && !node.is_trivial(self.trivial_size) {
-                all_trivial = false;
+            if !node.is_trivial(self.trivial_size) {
+                non_trivial.push((index, node));
             }
-            items.push(node);
         }
 
-        Ok(build_tree(
+        Ok(build_array_tree(
             start_pos,
             self.offset()?,
-            all_trivial,
-            LazyContainer::Array(items),
+            &starts,
+            non_trivial,
             self.small_obj_threshold,
         ))
     }
@@ -362,6 +363,20 @@ impl<'py> LazyWriter<'py> {
         if obj.is_exact_instance_of::<PyList>() {
             let value = obj.cast::<PyList>()?;
             return self.pack_array(value.iter(), value.len());
+        }
+        if (self.enable_custom_container || self.has_numpy)
+            && (obj.is_none()
+                || obj.is_exact_instance_of::<pyo3::types::PyBool>()
+                || obj.is_exact_instance_of::<pyo3::types::PyFloat>()
+                || obj.is_exact_instance_of::<pyo3::types::PyInt>()
+                || obj.is_exact_instance_of::<pyo3::types::PyString>()
+                || obj.is_exact_instance_of::<PyBytes>())
+        {
+            let start_pos = self.offset()?;
+            write_primitive(obj, &mut self.encoder)?;
+            return Ok(LazyTOC::Leaf {
+                pos: [start_pos, self.offset()?],
+            });
         }
         if self.enable_custom_container {
             if obj.is_instance(&self.lazy_reader_t)? {

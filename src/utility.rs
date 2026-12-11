@@ -110,6 +110,69 @@ pub fn build_tree(
     }
 }
 
+/// Build an array TOC from child start offsets, keeping only non-trivial nodes.
+pub fn build_array_tree(
+    start_pos: u64,
+    end_pos: u64,
+    starts: &[u64],
+    non_trivial: Vec<(usize, LazyTOC)>,
+    small_obj_threshold: u64,
+) -> LazyTOC {
+    if end_pos < small_obj_threshold + start_pos {
+        return LazyTOC::Leaf {
+            pos: [start_pos, end_pos],
+        };
+    }
+
+    if !non_trivial.is_empty() {
+        let mut nodes = non_trivial.into_iter().peekable();
+        let mut items = Vec::with_capacity(starts.len());
+
+        for (index, &start) in starts.iter().enumerate() {
+            let end = starts.get(index + 1).copied().unwrap_or(end_pos);
+            match nodes.peek() {
+                Some((node_index, _)) if *node_index == index => {
+                    items.push(nodes.next().unwrap().1);
+                }
+                _ => items.push(LazyTOC::Leaf { pos: [start, end] }),
+            }
+        }
+
+        return LazyTOC::Normal {
+            pos: [start_pos, end_pos],
+            container: LazyContainer::Array(items),
+        };
+    }
+
+    let mut blocks = Vec::new();
+    let mut count = 0u64;
+    let mut size = 0u64;
+    let mut block_start = 0u64;
+    let last = starts.len().saturating_sub(1);
+
+    for (index, &start) in starts.iter().enumerate() {
+        let end = starts.get(index + 1).copied().unwrap_or(end_pos);
+        if count == 0 {
+            block_start = start;
+        }
+        count += 1;
+        size += end - start;
+        if size >= small_obj_threshold || index == last {
+            blocks.push((count, block_start, end));
+            count = 0;
+            size = 0;
+        }
+    }
+
+    if blocks.len() > 1 {
+        return LazyTOC::Blocked { blocks };
+    }
+
+    LazyTOC::Leaf {
+        pos: [start_pos, end_pos],
+    }
+}
+
 pub fn map_to_deque<'py>(
     obj: &Bound<'py, PyAny>,
 ) -> PyResult<VecDeque<(Bound<'py, PyAny>, Bound<'py, PyAny>)>> {
