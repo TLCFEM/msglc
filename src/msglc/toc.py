@@ -228,9 +228,27 @@ class TOC:
                     and item_size > 0
                     and item_size * total_items == self._pos - list_start
                 ):
+                    if item_size > self._trivial_size:
+                        numpy_items: list = [
+                            (
+                                None,
+                                [
+                                    list_start + index * item_size,
+                                    list_start + (index + 1) * item_size,
+                                ],
+                                False,
+                            )
+                            for index in range(total_items)
+                        ]
+                        if numpy_level:
+                            self._in_numpy_array = False
+                        return numpy_items, [start_pos, self._pos], False
+
                     group_size: int = min(
                         total_items,
-                        self._small_obj_threshold // item_size + 1,
+                        max(
+                            1, (self._small_obj_threshold + item_size - 1) // item_size
+                        ),
                     )
                     numpy_groups: list = []
                     current_pos: int = list_start
@@ -250,7 +268,15 @@ class TOC:
 
                     if numpy_level:
                         self._in_numpy_array = False
-                    return None, numpy_groups, False
+                    return (
+                        (None, numpy_groups, False)
+                        if len(numpy_groups) > 1
+                        else (
+                            None,
+                            [start_pos, self._pos],
+                            self._pos <= start_pos + self._trivial_size,
+                        )
+                    )
 
                 # size mismatch, discard encoded data and fall back to plain encoder
                 self._buffer.seek(self._initial_pos + list_start)
