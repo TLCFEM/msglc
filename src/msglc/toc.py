@@ -154,6 +154,9 @@ class TOC:
                     self._pos <= start_pos + self._trivial_size,
                 )
 
+            if obj.ndim == 0:
+                return self._pack(obj.tolist())
+
             obj = obj.tolist()
 
             numpy_level = True

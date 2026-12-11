@@ -117,6 +117,36 @@ def test_numpy_array_parity(
     _assert_identical_bytes(tmp_path, make_data(numpy), packer)
 
 
+def _zero_dimensional_object(numpy, value):
+    array = numpy.empty((), dtype=object)
+    array[()] = value
+    return array
+
+
+@pytest.mark.parametrize("packer", [MsgspecCodec(), CBORCodec], ids=["msgspec", "cbor"])
+@pytest.mark.parametrize(
+    "make_data",
+    [
+        pytest.param(lambda numpy: numpy.array(5), id="int"),
+        pytest.param(lambda numpy: numpy.array(1.5), id="float"),
+        pytest.param(lambda numpy: numpy.array(True), id="bool"),
+        pytest.param(
+            lambda numpy: _zero_dimensional_object(numpy, {"a": 1}),
+            id="object-map",
+        ),
+        pytest.param(
+            lambda numpy: _zero_dimensional_object(numpy, [1, 2, 3]),
+            id="object-list",
+        ),
+    ],
+)
+def test_zero_dimensional_numpy_array_parity(tmp_path, monkeypatch, packer, make_data):
+    numpy = pytest.importorskip("numpy")
+    monkeypatch.setattr(config, "numpy_encoder", False)
+
+    _assert_identical_bytes(tmp_path, make_data(numpy), packer)
+
+
 @pytest.mark.parametrize("packer", [MsgspecCodec(), CBORCodec], ids=["msgspec", "cbor"])
 def test_small_object_parity_across_thresholds(tmp_path, monkeypatch, packer):
     """Objects just around the thresholds must be encoded identically."""
